@@ -216,6 +216,95 @@ describe("CSS url scans", () => {
     );
   });
 
+  it.each([
+    [String.raw`hero\ 1.png`, "scenes/hero%201.png"],
+    [String.raw`hero\20 1.png`, "scenes/hero%201.png"],
+    [String.raw`../hero\ 1.png`, "hero%201.png"],
+    [String.raw`../hero\(1\).png`, "hero%281%29.png"],
+    [String.raw`../hero\'s\ \(1\).png`, "hero%27s%20%281%29.png"],
+  ])("keeps the scene picture for quoted and unquoted %s", (input, output) => {
+    const assets = new Set(["scenes/hero 1.png", "hero 1.png"]);
+    for (const quote of ['"', "'", ""]) {
+      const css = `url(${quote}${input}${quote}), url(../next.png)`;
+      expect(rewriteCssAssetUrls(css, "scenes/card.html", (file) => assets.has(file))).toBe(
+        `url(${quote}${output}${quote}), url(next.png)`,
+      );
+    }
+  });
+
+  it.each([
+    "../hero\\\n1.png",
+    "../hero\\\r\n1.png",
+    "../hero\\\r1.png",
+    "../hero\\\f1.png",
+    "../hero\\ 1 copy.png",
+    "../hero\\20  1.png",
+    "../hero\\\\ 1.png",
+    "../hero\t1.png",
+  ])("leaves the invalid unquoted address %j untouched and rebases the next one", (bad) => {
+    const css = `url(${bad}), url(../next.png)`;
+    expect(rewriteCssAssetUrls(css, "scenes/card.html")).toBe(`url(${bad}), url(next.png)`);
+  });
+
+  it.each([
+    "bad path/*foo.png",
+    "bad path}/*foo.png",
+    "bad path}{/*foo.png",
+    "bad} path/*foo.png",
+    String.raw`bad path\)/*foo.png`,
+    "bad url(../item.png)",
+  ])("keeps %s inside the broken address and finds the next scene picture", (bad) => {
+    const assets = new Set(["ok.png", "scenes/ok.png"]);
+    const rule = `.bad{background:url(${bad})}`;
+    const css = rule + ".good{background:url(ok.png)}";
+    expect(rewriteCssAssetUrls(css, "scenes/card.html", (file) => assets.has(file))).toBe(
+      rule + ".good{background:url(scenes/ok.png)}",
+    );
+  });
+
+  it("keeps quoted continuations and the whitespace ending a hexadecimal escape", () => {
+    const css = 'url("../hero\\\n1.png"), url( ../hero\\20\r\n1.png  )';
+    expect(rewriteCssAssetUrls(css, "scenes/card.html")).toBe(
+      'url("hero1.png"), url(hero%201.png)',
+    );
+  });
+
+  it("leaves a broken URL alone when its escaped close precedes the next rule", () => {
+    const bad = String.raw`.bad{background:url(../bad\);}`;
+    const css = bad + " .good{background:url(../ok.png)}";
+    expect(rewriteCssAssetUrls(css, "scenes/card.html")).toBe(
+      bad + " .good{background:url(ok.png)}",
+    );
+  });
+
+  it("counts the UTF-8 bytes of a decoded query", () => {
+    const css = String.raw`url(../a.png?q=\1F601)`;
+    let growth = 0;
+    const result = rewriteCssAssetUrls(css, "scenes/card.html", undefined, (bytes) => {
+      growth += bytes;
+    });
+    expect(result).toBe("url(a.png?q=😁)");
+    expect(growth).toBe(Buffer.byteLength(result) - Buffer.byteLength(css));
+  });
+
+  it("escapes unquoted query and fragment characters and counts the emitted text", () => {
+    const css = String.raw`url( ../a.png?q=\(a\ b\)\"\'#x\  )`;
+    let growth = 0;
+    const result = rewriteCssAssetUrls(css, "scenes/card.html", undefined, (bytes) => {
+      growth += bytes;
+    });
+    expect(result).toBe(String.raw`url(a.png?q=\000028a\000020b\000029\000022\000027#x\000020)`);
+    expect(growth).toBe(result.length - css.length);
+  });
+
+  it("leaves escaped non-local URLs alone and stops after an even number of backslashes", () => {
+    const prefix = String.raw`url(data:image/svg+xml,a\)b), url(https\://example.org/a\ b), `;
+    const css = prefix + String.raw`url(../a.png?q=\\), url(../next.png)`;
+    expect(rewriteCssAssetUrls(css, "scenes/card.html", () => true)).toBe(
+      prefix + String.raw`url(a.png?q=\00005c), url(next.png)`,
+    );
+  });
+
   it("leaves a disabled import in its comment when rebasing a scene", () => {
     const disabled = '/* @import url("dark (1).css"); */';
     const css = `${disabled} .a{background:url("card (2).png")}`;
