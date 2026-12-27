@@ -1499,6 +1499,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   createBeforeCaptureHook: () => BeforeCaptureHook | null;
   abortSignal?: AbortSignal;
   onProgress?: (progress: ParallelProgress) => void;
+  onFrameMoveActivity?: () => void;
   /** Once every frame is drawn: how many of them are in `framesDir`. */
   onFramesMoved?: (done: number, total: number) => void;
   /** Workers take frames round-robin so an in-order consumer (the overlapped encoder) is never starved. */
@@ -1518,6 +1519,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   /** Mutated in place: failed attempts' modes too, since their frames are kept. */
   observedModes?: ObservedCaptureModes;
   openAttempt?: OpenStallAttempt;
+  captureOptionsAfterStall?: () => Partial<CaptureOptions>;
   verifyFirstSession?: (session: CaptureSession) => Promise<void>;
   prepareSession?: ParallelCaptureHooks["prepareSession"];
   onSessionUnprepared?: ParallelCaptureHooks["onSessionUnprepared"];
@@ -1526,6 +1528,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
 }): Promise<CaptureAttemptSummary[]> {
   const attempts: CaptureAttemptSummary[] = [];
   let currentWorkers = options.initialWorkerCount;
+  let captureOptions = options.captureOptions;
   let missingRanges: FrameRange[] | null = null;
   let startWith: FrameRange | undefined;
   let attempt = 0;
@@ -1592,7 +1595,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
             options.serverUrl,
             attemptWorkDir,
             tasks,
-            options.captureOptions,
+            captureOptions,
             options.createBeforeCaptureHook,
             attemptSignal,
             (progress) => {
@@ -1640,6 +1643,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           const allDrawn = inPlace + recorded.size >= options.totalFrames;
           const countMoved = () => {
             inPlace = Math.min(inPlace + 1, options.totalFrames);
+            options.onFrameMoveActivity?.();
             if (allDrawn) options.onFramesMoved?.(inPlace, options.totalFrames);
           };
           await Promise.all(moves.map(async (move) => (await move) && countMoved()));
@@ -1827,6 +1831,8 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
         throw error;
       }
 
+      if (failure.kind === "protocol_timeout")
+        captureOptions = { ...captureOptions, ...options.captureOptionsAfterStall?.() };
       const nextWorkers = getNextRetryWorkerCount(currentWorkers);
       options.log.warn("[Render] Parallel capture timed out; retrying missing frames.", {
         fromWorkers: currentWorkers,
